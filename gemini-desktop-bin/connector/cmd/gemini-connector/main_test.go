@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"gemini-connector/internal/proto"
 )
@@ -210,5 +211,61 @@ func TestToolLogDetailEnvOverrideAndPrecedence(t *testing.T) {
 	}
 	if err != nil || o3.ToolLogDetail != "off" {
 		t.Fatalf("invalid env var must fall back to off, got (%q, %v)", o3.ToolLogDetail, err)
+	}
+}
+
+func TestStandbyFlagsAndEnvPrecedence(t *testing.T) {
+	// Defaults.
+	oDef, lfDef, err := parseFlags([]string{"--state_dir=" + t.TempDir()}, nil)
+	if lfDef != nil {
+		lfDef.Close()
+	}
+	if err != nil || oDef.StandbyMaxSessions != 3 || oDef.StandbyPollInterval != 10*time.Second {
+		t.Fatalf("unexpected standby defaults: max=%d interval=%s err=%v", oDef.StandbyMaxSessions, oDef.StandbyPollInterval, err)
+	}
+
+	// Env overrides (including 0 -> -1 disable mapping).
+	t.Setenv("GEMINI_CONNECTOR_STANDBY_SESSIONS", "0")
+	t.Setenv("GEMINI_CONNECTOR_STANDBY_INTERVAL", "5s")
+	oEnv, lfEnv, err := parseFlags([]string{"--state_dir=" + t.TempDir()}, nil)
+	if lfEnv != nil {
+		lfEnv.Close()
+	}
+	if err != nil || oEnv.StandbyMaxSessions != -1 || oEnv.StandbyPollInterval != 5*time.Second {
+		t.Fatalf("unexpected standby env overrides: max=%d interval=%s err=%v", oEnv.StandbyMaxSessions, oEnv.StandbyPollInterval, err)
+	}
+
+	// CLI flags override env vars.
+	oCLI, lfCLI, err := parseFlags([]string{"--standby_sessions=2", "--standby_poll_interval=15s", "--state_dir=" + t.TempDir()}, nil)
+	if lfCLI != nil {
+		lfCLI.Close()
+	}
+	if err != nil || oCLI.StandbyMaxSessions != 2 || oCLI.StandbyPollInterval != 15*time.Second {
+		t.Fatalf("CLI flags must override env vars: max=%d interval=%s err=%v", oCLI.StandbyMaxSessions, oCLI.StandbyPollInterval, err)
+	}
+
+	// Invalid env vars fall back to defaults without failing startup.
+	t.Setenv("GEMINI_CONNECTOR_STANDBY_SESSIONS", "-2")
+	t.Setenv("GEMINI_CONNECTOR_STANDBY_INTERVAL", "0s")
+	oBadEnv, lfBadEnv, err := parseFlags([]string{"--state_dir=" + t.TempDir()}, nil)
+	if lfBadEnv != nil {
+		lfBadEnv.Close()
+	}
+	if err != nil || oBadEnv.StandbyMaxSessions != 3 || oBadEnv.StandbyPollInterval != 10*time.Second {
+		t.Fatalf("invalid env vars must fall back to defaults: max=%d interval=%s err=%v", oBadEnv.StandbyMaxSessions, oBadEnv.StandbyPollInterval, err)
+	}
+
+	// Invalid CLI flags are rejected.
+	if _, lf, err := parseFlags([]string{"--standby_sessions=-1", "--state_dir=" + t.TempDir()}, nil); err == nil {
+		if lf != nil {
+			lf.Close()
+		}
+		t.Fatal("expected invalid --standby_sessions error")
+	}
+	if _, lf, err := parseFlags([]string{"--standby_poll_interval=0s", "--state_dir=" + t.TempDir()}, nil); err == nil {
+		if lf != nil {
+			lf.Close()
+		}
+		t.Fatal("expected invalid --standby_poll_interval error")
 	}
 }

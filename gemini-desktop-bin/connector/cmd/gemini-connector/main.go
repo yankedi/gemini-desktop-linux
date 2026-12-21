@@ -11,8 +11,10 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"gemini-connector/internal/connector"
 	"gemini-connector/internal/ipc"
@@ -75,6 +77,8 @@ func parseFlags(args []string, errOut *os.File) (connector.Options, io.Closer, e
 	vmCoexistence := fs.Bool("enable_vm_coexistence", false, "Advertise VM coexistence capability (559)")
 	registerOnly := fs.Bool("register_only", false, "Register device once and exit")
 	toolLogDetail := fs.String("tool_log_detail", "off", "Tool call logging detail: off, names, or full")
+	standbySessions := fs.Int("standby_sessions", 3, "Max recent conversations to keep polling in standby for remote turns (0 to disable)")
+	standbyPollInterval := fs.Duration("standby_poll_interval", 10*time.Second, "Polling interval for standby remote-turn discovery")
 	noPause := fs.Bool("no_pause", false, "Compatibility no-op flag")
 	verbose := fs.Bool("verbose", false, "Enable verbose logging")
 	_ = noPause
@@ -88,9 +92,16 @@ func parseFlags(args []string, errOut *os.File) (connector.Options, io.Closer, e
 		return connector.Options{}, nil, err
 	}
 	explicitToolLogFlag := false
+	explicitStandbySessionsFlag := false
+	explicitStandbyIntervalFlag := false
 	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "tool_log_detail" {
+		switch f.Name {
+		case "tool_log_detail":
 			explicitToolLogFlag = true
+		case "standby_sessions":
+			explicitStandbySessionsFlag = true
+		case "standby_poll_interval":
+			explicitStandbyIntervalFlag = true
 		}
 	})
 	rawToolLogDetail := *toolLogDetail
@@ -104,6 +115,30 @@ func parseFlags(args []string, errOut *os.File) (connector.Options, io.Closer, e
 	logDetail, err := parseToolLogDetail(rawToolLogDetail)
 	if err != nil {
 		return connector.Options{}, nil, err
+	}
+	resolvedStandbySessions := *standbySessions
+	if explicitStandbySessionsFlag {
+		if resolvedStandbySessions < 0 {
+			return connector.Options{}, nil, fmt.Errorf("invalid --standby_sessions=%d (must be >= 0)", resolvedStandbySessions)
+		}
+	} else if envSessions := strings.TrimSpace(os.Getenv("GEMINI_CONNECTOR_STANDBY_SESSIONS")); envSessions != "" {
+		if n, envErr := strconv.Atoi(envSessions); envErr == nil && n >= 0 {
+			resolvedStandbySessions = n
+		}
+	}
+	resolvedStandbyInterval := *standbyPollInterval
+	if explicitStandbyIntervalFlag {
+		if resolvedStandbyInterval <= 0 {
+			return connector.Options{}, nil, fmt.Errorf("invalid --standby_poll_interval=%s (must be > 0)", resolvedStandbyInterval)
+		}
+	} else if envInterval := strings.TrimSpace(os.Getenv("GEMINI_CONNECTOR_STANDBY_INTERVAL")); envInterval != "" {
+		if d, envErr := time.ParseDuration(envInterval); envErr == nil && d > 0 {
+			resolvedStandbyInterval = d
+		}
+	}
+	standbyMaxOpt := resolvedStandbySessions
+	if standbyMaxOpt == 0 {
+		standbyMaxOpt = -1
 	}
 	if s := strings.TrimSpace(*devSignIn); s != "" && !strings.EqualFold(s, "loopback") {
 		return connector.Options{}, nil, fmt.Errorf("unsupported --dev_sign_in=%q (expected 'loopback')", s)
@@ -142,6 +177,8 @@ func parseFlags(args []string, errOut *os.File) (connector.Options, io.Closer, e
 		EnableVMCoexistence:          *vmCoexistence,
 		RegisterOnly:                 *registerOnly,
 		ToolLogDetail:                logDetail,
+		StandbyMaxSessions:           standbyMaxOpt,
+		StandbyPollInterval:          resolvedStandbyInterval,
 		Logger:                       logger,
 	}, logCloser, nil
 }

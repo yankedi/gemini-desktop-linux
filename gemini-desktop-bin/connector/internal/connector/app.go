@@ -44,6 +44,8 @@ type Options struct {
 	EnableVMCoexistence           bool
 	RegisterOnly                  bool
 	ToolLogDetail                 string
+	StandbyMaxSessions            int
+	StandbyPollInterval           time.Duration
 	Logger                        *log.Logger
 }
 
@@ -213,6 +215,21 @@ func NewApp(opts Options) (*App, error) {
 	}
 	app.rpcClient = rpcClient
 
+	standbyMax := opts.StandbyMaxSessions
+	if standbyMax == 0 {
+		standbyMax = defaultStandbyMaxSessions
+	} else if standbyMax < 0 {
+		standbyMax = 0
+	}
+	standbyInterval := opts.StandbyPollInterval
+	if standbyInterval <= 0 {
+		standbyInterval = defaultStandbyPollInterval
+	}
+	standbyStatePath := ""
+	if standbyMax > 0 {
+		standbyStatePath = filepath.Join(stateDir, "standby_sessions.json")
+	}
+
 	app.sessions = NewSessionManager(SessionManagerConfig{
 		Opener:      rpcClient.ExecuteRemoteTools,
 		DeviceID:    app.getDeviceID,
@@ -230,10 +247,13 @@ func NewApp(opts Options) (*App, error) {
 				app.browser.StopChat(chatID)
 			}
 		},
-		Dispatcher:    app.dispatcher,
-		Folders:       app.folders,
-		ToolLogDetail: opts.ToolLogDetail,
-		Logger:        logger,
+		Dispatcher:          app.dispatcher,
+		Folders:             app.folders,
+		ToolLogDetail:       opts.ToolLogDetail,
+		StandbyMaxSessions:  standbyMax,
+		StandbyPollInterval: standbyInterval,
+		StandbyStatePath:    standbyStatePath,
+		Logger:              logger,
 	})
 	sessMgr = app.sessions
 
